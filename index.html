@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#111">
+<title>سكانر</title>
+<link rel="manifest" href="manifest.json">
+<style>
+:root{--bg:#0f1113;--fg:#f2f2f2;--dim:#9aa0a6;--acc:#3b82f6}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,Tahoma,sans-serif;overscroll-behavior:none}
+body{display:flex;flex-direction:column;height:100dvh}
+header,footer{display:flex;align-items:center;gap:8px;padding:10px 12px;flex:0 0 auto}
+header{justify-content:space-between;border-bottom:1px solid #232629}
+footer{border-top:1px solid #232629;padding-bottom:calc(10px + env(safe-area-inset-bottom))}
+h1{font-size:16px;margin:0;font-weight:600}
+.btn{border:0;border-radius:10px;padding:10px 14px;font-size:15px;font-weight:600;background:#232629;color:var(--fg)}
+.btn:active{transform:scale(.97)}
+.btn.p{background:var(--acc);color:#fff}.btn.g{background:#22c55e;color:#06240f}
+.btn:disabled{opacity:.45}
+main{flex:1 1 auto;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center}
+#video{width:100%;height:100%;object-fit:contain;background:#000}
+#stage{position:absolute;inset:0;display:none;touch-action:none}
+#shots{display:flex;gap:6px;overflow-x:auto;flex:1 1 auto}
+#shots img{height:54px;border-radius:6px}
+#shots .n{color:var(--dim);font-size:13px;align-self:center}
+.sheet{position:absolute;inset:0;background:rgba(0,0,0,.88);display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px;z-index:9}
+.sheet.on{display:flex}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.row button{border:2px solid transparent;background:#1b1e21;color:var(--fg);border-radius:10px;padding:8px 12px;font-size:14px}
+.row button.on{border-color:var(--acc)}
+#msg{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#000d;padding:10px 14px;border-radius:10px;font-size:14px;display:none;z-index:20}
+</style>
+</head>
+<body>
+<header>
+  <h1>سكانر</h1>
+  <div style="display:flex;gap:8px">
+    <button class="btn" id="bStart">تشغيل الكاميرا</button>
+    <button class="btn" id="bFile">من الملفات</button>
+  </div>
+</header>
+<main>
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="stage"></canvas>
+</main>
+<footer>
+  <button class="btn g" id="bShot" disabled>تصوير</button>
+  <div id="shots"><span class="n">مفيش صفحات لسه</span></div>
+  <button class="btn p" id="bPdf" disabled>PDF</button>
+</footer>
+<div class="sheet" id="crop">
+  <div class="row">
+    <button class="btn" id="bAuto">تلقائي</button>
+    <button class="btn" id="bFull">الصفحة كلها</button>
+  </div>
+  <div class="row" id="filters">
+    <button data-f="orig" class="on">أصلي</button>
+    <button data-f="gray">رمادي</button>
+    <button data-f="bw">أبيض وأسود</button>
+    <button data-f="hi">تباين عالي</button>
+    <button data-f="col">ألوان</button>
+  </div>
+  <div class="row">
+    <button class="btn" id="bCancel">إلغاء</button>
+    <button class="btn g" id="bOk">تمام</button>
+  </div>
+</div>
+<input type="file" id="fin" accept="image/*" hidden>
+<div id="msg"></div>
+<script>
+"use strict";
+var $=function(i){return document.getElementById(i)};
+var video=$('video'),stage=$('stage'),ctx=stage.getContext('2d',{willReadFrequently:true});
+var shots=[],stream=null,crop=null;
+
+function toast(t){var m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(function(){m.style.display='none'},2400)}
+
+$('bStart').onclick=async function(){
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:2560}},audio:false});
+    video.srcObject=stream;await video.play();
+    $('bShot').disabled=false;this.textContent='الكاميرا شغالة';this.disabled=true;
+  }catch(e){toast('مش قادر أفتح الكاميرا: '+(e.message||e))}
+};
+$('bFile').onclick=function(){$('fin').click()};
+$('fin').onchange=async function(e){
+  var f=e.target.files[0];if(!f)return;
+  var im=new Image();im.onload=function(){openCrop(im)};im.src=URL.createObjectURL(f);
+  e.target.value='';
+};
+$('bShot').onclick=function(){
+  if(!video.videoWidth)return toast('الكاميرا لسه مش جاهزة');
+  var c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;
+  c.getContext('2d').drawImage(video,0,0);openCrop(c);
+};
+
+function openCrop(src){
+  var w=src.naturalWidth||src.width,h=src.naturalHeight||src.height;
+  var k=Math.min(1,2200/Math.max(w,h));
+  var im=document.createElement('canvas');im.width=Math.round(w*k);im.height=Math.round(h*k);
+  im.getContext('2d').drawImage(src,0,0,im.width,im.height);
+  crop={img:im,filter:'orig',drag:-1,corners:null,scale:1,ox:0,oy:0};
+  resetCorners(.04);layout();$('crop').classList.add('on');draw();
+}
+function resetCorners(ins){
+  var w=crop.img.width,h=crop.img.height,dx=w*ins,dy=h*ins;
+  crop.corners=[{x:dx,y:dy},{x:w-dx,y:dy},{x:w-dx,y:h-dy},{x:dx,y:h-dy}];
+}
+function layout(){
+  var r=stage.parentElement.getBoundingClientRect(),d=devicePixelRatio;
+  stage.width=Math.round(r.width*d);stage.height=Math.round(r.height*d);
+  stage.style.width=r.width+'px';stage.style.height=r.height+'px';stage.style.display='block';
+  var iw=crop.img.width,ih=crop.img.height,s=Math.min(stage.width/iw,stage.height/ih);
+  crop.scale=s;crop.ox=(stage.width-iw*s)/2;crop.oy=(stage.height-ih*s)/2;
+}
+function S(p){return{x:p.x*crop.scale+crop.ox,y:p.y*crop.scale+crop.oy}}
+function draw(){
+  var d=devicePixelRatio;
+  ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,stage.width,stage.height);
+  ctx.drawImage(crop.img,crop.ox,crop.oy,crop.img.width*crop.scale,crop.img.height*crop.scale);
+  var p=crop.corners.map(S);
+  ctx.beginPath();ctx.moveTo(p[0].x,p[0].y);
+  for(var i=1;i<4;i++)ctx.lineTo(p[i].x,p[i].y);
+  ctx.closePath();ctx.fillStyle='rgba(0,0,0,.45)';ctx.fill();
+  ctx.lineWidth=3*d;ctx.strokeStyle='#3b82f6';ctx.stroke();
+  for(var j=0;j<4;j++){ctx.beginPath();ctx.arc(p[j].x,p[j].y,14*d,0,7);ctx.fillStyle='#fff';ctx.fill();ctx.stroke()}
+}
+function dseg(px,py,x1,y1,x2,y2){
+  var dx=x2-x1,dy=y2-y1,l2=dx*dx+dy*dy;
+  var t=l2?Math.max(0,Math.min(1,((px-x1)*dx+(py-y1)*dy)/l2)):0;
+  return Math.hypot(px-(x1+t*dx),py-(y1+t*dy));
+}
+function inq(x,y,p){
+  var c=false;
+  for(var i=0,j=3;i<4;j=i++){
+    if(((p[i].y>y)!==(p[j].y>y))&&(x<(p[j].x-p[i].x)*(y-p[i].y)/(p[j].y-p[i].y)+p[i].x))c=!c;
+  }
+  return c;
+}
+function xy(e){
+  var r=stage.getBoundingClientRect(),d=devicePixelRatio;
+  return{x:(e.clientX-r.left)*d,y:(e.clientY-r.top)*d};
+}
+stage.addEventListener('pointerdown',function(e){
+  if(!crop)return;
+  stage.setPointerCapture(e.pointerId);
+  var q=xy(e),p=crop.corners.map(S),g=34*devicePixelRatio;
+  for(var i=0;i<4;i++)if(Math.hypot(q.x-p[i].x,q.y-p[i].y)<g){crop.drag=i;crop.last=q;return}
+  for(var j=0;j<4;j++){var k=(j+1)%4;if(dseg(q.x,q.y,p[j].x,p[j].y,p[k].x,p[k].y)<28*devicePixelRatio){crop.drag=j+4;crop.last=q;return}}
+  if(inq(q.x,q.y,p)){crop.drag=8;crop.last=q}
+});
+stage.addEventListener('pointermove',function(e){
+  if(!crop||crop.drag<0)return;
+  var q=xy(e),dx=(q.x-crop.last.x)/crop.scale,dy=(q.y-crop.last.y)/crop.scale;
+  crop.last=q;
+  var w=crop.img.width,h=crop.img.height,cl=function(p){return{x:Math.max(0,Math.min(w,p.x)),y:Math.max(0,Math.min(h,p.y))}};
+  if(crop.drag===8){for(var i=0;i<4;i++)crop.corners[i]=cl({x:crop.corners[i].x+dx,y:crop.corners[i].y+dy})}
+  else if(crop.drag<4){crop.corners[crop.drag]=cl({x:crop.corners[crop.drag].x+dx,y:crop.corners[crop.drag].y+dy})}
+  else{var a=crop.drag-4,b=(a+1)%4;
+    crop.corners[a]=cl({x:crop.corners[a].x+dx,y:crop.corners[a].y+dy});
+    crop.corners[b]=cl({x:crop.corners[b].x+dx,y:crop.corners[b].y+dy})}
+  draw();
+});
+stage.addEventListener('pointerup',function(){if(crop)crop.drag=-1});
+stage.addEventListener('pointercancel',function(){if(crop)crop.drag=-1});
+
+$('bAuto').onclick=function(){autoDetect();draw()};
+$('bFull').onclick=function(){resetCorners(0);draw()};
+$('bCancel').onclick=function(){crop=null;$('crop').classList.remove('on');stage.style.display='none'};
+$('filters').onclick=function(e){
+  var b=e.target.closest('[data-f]');if(!b||!crop)return;
+  [].forEach.call(this.children,function(o){o.classList.remove('on')});
+  b.classList.add('on');crop.filter=b.dataset.f;
+};
+$('bOk').onclick=function(){
+  if(!crop)return;
+  toast('بظبط الصفحة...');
+  setTimeout(function(){
+    var out=warp(crop.img,crop.corners);
+    applyFilter(out,crop.filter);
+    shots.push(out);renderShots();
+    crop=null;$('crop').classList.remove('on');stage.style.display='none';
+    toast('اتضافت صفحة');
+  },40);
+};
+function renderShots(){
+  var b=$('shots');b.innerHTML='';
+  if(!shots.length){b.innerHTML='<span class="n">مفيش صفحات لسه</span>';$('bPdf').disabled=true;return}
+  shots.forEach(function(c,i){
+    var im=document.createElement('img');
+    im.src=c.toDataURL('image/jpeg',.4);im.title='صفحة '+(i+1);b.appendChild(im);
+  });
+  $('bPdf').disabled=false;
+}
+
+function autoDetect(){
+  var w=320,h=Math.round(crop.img.height*320/crop.img.width);
+  var t=document.createElement('canvas');t.width=w;t.height=h;
+  var tc=t.getContext('2d',{willReadFrequently:true});
+  tc.drawImage(crop.img,0,0,w,h);
+  var d=tc.getImageData(0,0,w,h).data;
+  var x0=w,y0=h,x1=0,y1=0,ok=false;
+  for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+    var i=(y*w+x)*4,l=.299*d[i]+.587*d[i+1]+.114*d[i+2];
+    if(l>150){ok=true;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+  }
+  if(!ok||(x1-x0)<w*.3||(y1-y0)<h*.3){toast('مش لاقي حدود واضحة، ظبطها بإيدك');return}
+  var sx=crop.img.width/w,sy=crop.img.height/h;
+  crop.corners=[{x:x0*sx,y:y0*sy},{x:x1*sx,y:y0*sy},{x:x1*sx,y:y1*sy},{x:x0*sx,y:y1*sy}];
+}
+
+function warp(src,c){
+  var dt=Math.hypot(c[1].x-c[0].x,c[1].y-c[0].y),db=Math.hypot(c[2].x-c[3].x,c[2].y-c[3].y);
+  var dl=Math.hypot(c[3].x-c[0].x,c[3].y-c[0].y),dr=Math.hypot(c[2].x-c[1].x,c[2].y-c[1].y);
+  var W=Math.round(Math.max(dt,db)),H=Math.round(Math.max(dl,dr));
+  if(W<10||H<10){var e=document.createElement('canvas');e.width=e.height=10;return e}
+  var k=Math.min(1,1600/W);W=Math.round(W*k);H=Math.round(H*k);
+  var dst=document.createElement('canvas');dst.width=W;dst.height=H;
+  var dc=dst.getContext('2d',{willReadFrequently:true});
+  var sc=src.getContext('2d',{willReadFrequently:true});
+  var sw=src.width,sh=src.height,sd=sc.getImageData(0,0,sw,sh).data;
+  var Hm=homography(c),out=dc.createImageData(W,H),o=out.data;
+  for(var y=0;y<H;y++){
+    var v=(y+.5)/H;
+    for(var x=0;x<W;x++){
+      var u=(x+.5)/W,den=Hm[6]*u+Hm[7]*v+1;
+      var sx2=(Hm[0]*u+Hm[1]*v+Hm[2])/den,sy2=(Hm[3]*u+Hm[4]*v+Hm[5])/den;
+      var ix=sx2|0,iy=sy2|0,di=(y*W+x)*4;
+      if(ix>=0&&iy>=0&&ix<sw&&iy<sh){
+        var si=(iy*sw+ix)*4;
+        o[di]=sd[si];o[di+1]=sd[si+1];o[di+2]=sd[si+2];o[di+3]=255;
+      }else{o[di]=o[di+1]=o[di+2]=255;o[di+3]=255}
+    }
+  }
+  dc.putImageData(out,0,0);return dst;
+}
+function homography(p){
+  var x0=p[0].x,y0=p[0].y,x1=p[1].x,y1=p[1].y,x2=p[2].x,y2=p[2].y,x3=p[3].x,y3=p[3].y;
+  var dx1=x1-x2,dx2=x3-x2,dx3=x0-x1+x2-x3;
+  var dy1=y1-y2,dy2=y3-y2,dy3=y0-y1+y2-y3;
+  var g=0,h=0,den=dx1*dy2-dx2*dy1;
+  if(dx3||dy3){if(den){g=(dx3*dy2-dx2*dy3)/den;h=(dx1*dy3-dx3*dy1)/den}}
+  return[x1-x0+g*x1,x3-x0+h*x3,x0,y1-y0+g*y1,y3-y0+h*y3,y0,g,h];
+}
+
+function applyFilter(cv,f){
+  if(!cv||!cv.width||f==='orig')return;
+  var c=cv.getContext('2d',{willReadFrequently:true});
+  var im=c.getImageData(0,0,cv.width,cv.height),d=im.data;
+  for(var i=0;i<d.length;i+=4){
+    var r=d[i],g=d[i+1],b=d[i+2],l=.299*r+.587*g+.114*b;
+    if(f==='gray'){d[i]=d[i+1]=d[i+2]=l}
+    else if(f==='bw'){var v=l>165?255:0;d[i]=d[i+1]=d[i+2]=v}
+    else if(f==='hi'){var v2=Math.max(0,Math.min(255,(l-128)*1.9+128));d[i]=d[i+1]=d[i+2]=v2}
+    else if(f==='col'){
+      d[i]=Math.min(255,(r-128)*1.35+138);
+      d[i+1]=Math.min(255,(g-128)*1.35+138);
+      d[i+2]=Math.min(255,(b-128)*1.35+138);
+    }
+  }
+  c.putImageData(im,0,0);
+}
+
+function bytes(s){var u=new Uint8Array(s.length);for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i)&255;return u}
+function buildPdf(pages){
+  var parts=[],pos=0,off=[0];
+  function put(u){parts.push(u);pos+=u.length}
+  function obj(n,body){off[n]=pos;put(bytes(n+' 0 obj\n'+body+'\nendobj\n'))}
+  var kids=[],list=[],n=3;
+  pages.forEach(function(p){list.push({page:n,img:n+1,cont:n+2,p:p});kids.push(n+' 0 R');n+=3});
+  put(bytes('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'));
+  obj(1,'<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2,'<< /Type /Pages /Kids ['+kids.join(' ')+'] /Count '+pages.length+' >>');
+  list.forEach(function(o){
+    obj(o.page,'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 '+o.img+' 0 R >> >> /Contents '+o.cont+' 0 R >>');
+    off[o.img]=pos;
+    put(bytes(o.img+' 0 obj\n<< /Type /XObject /Subtype /Image /Width '+o.p.w+' /Height '+o.p.h+
+      ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+o.p.b.length+' >>\nstream\n'));
+    put(o.p.b);put(bytes('\nendstream\nendobj\n'));
+    var cs='q 595 0 0 842 0 0 cm /Im0 Do Q';
+    obj(o.cont,'<< /Length '+cs.length+' >>\nstream\n'+cs+'\nendstream');
+  });
+  var x=pos,out='xref\n0 '+n+'\n0000000000 65535 f \n';
+  for(var i=1;i<n;i++)out+=('0000000000'+off[i]).slice(-10)+' 00000 n \n';
+  out+='trailer\n<< /Size '+n+' /Root 1 0 R >>\nstartxref\n'+x+'\n%%EOF';
+  put(bytes(out));
+  var total=0;parts.forEach(function(p){total+=p.length});
+  var buf=new Uint8Array(total),at=0;
+  parts.forEach(function(p){buf.set(p,at);at+=p.length});
+  return new Blob([buf],{type:'application/pdf'});
+}
+
+$('bPdf').onclick=function(){
+  if(!shots.length)return;
+  toast('بجهّز الـPDF...');
+  setTimeout(function(){
+    var pages=shots.map(function(c){
+      var b64=c.toDataURL('image/jpeg',.85).split(',')[1];
+      var bin=atob(b64),u=new Uint8Array(bin.length);
+      for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+      return {w:c.width,h:c.height,b:u};
+    });
+    var blob=buildPdf(pages);
+    var name='scan-'+Date.now()+'.pdf';
+    var file=new File([blob],name,{type:'application/pdf'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){
+      navigator.share({files:[file],title:name}).catch(function(){});
+    }else{
+      var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();
+      setTimeout(function(){URL.revokeObjectURL(a.href)},8000);
+    }
+    toast('خلص: '+shots.length+' صفحة');
+  },40);
+};
+
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
+</script>
+</body>
+</html>
